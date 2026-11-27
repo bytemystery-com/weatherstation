@@ -29,17 +29,21 @@ package raspi
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"weatherd/cfg"
+	"gpsmonitord/cfg"
+
+	"go.bug.st/serial"
 )
 
 var RebbotRequested atomic.Bool
@@ -190,7 +194,7 @@ func GetTemperature() (int, error) {
 	return temp, nil
 }
 
-// in mV
+// in mV (not in zero 2W)
 func GetVoltages() (v5, v3v3 int, err error) {
 	out, err := exec.Command("vcgencmd", "pmic_read_adc", "3V3_SYS_V", "EXT5V_V").Output()
 	if err != nil {
@@ -278,7 +282,7 @@ func Get5VVoltage() (int, error) {
 	return int(voltage*1000.0 + 0.5), nil
 }
 
-// 5A PD ok
+// 5A PD ok (not on zero 2W)
 // od -A n -d -j 2 --endian=big /proc/device-tree/chosen/power/max_current
 func GetMaxCurrent() (uint16, error) {
 	data, err := os.ReadFile("/proc/device-tree/chosen/power/max_current")
@@ -390,15 +394,25 @@ func GetRam() (used, total uint32, err error) {
 func Restart(config *cfg.Cfg) {
 	go func() {
 		RebbotRequested.Store(true)
-
 		time.Sleep(3 * time.Second)
-		cmd := exec.Command("sh", "-c", fmt.Sprintf("echo +%d > /sys/class/rtc/rtc0/wakealarm", config.GetIntValue(cfg.SECTION_SYSTEM, cfg.KEY_SYSTEM_RESTART_POFF_TIME, cfg.DEF_RESTART_POFF_TIME)))
-		err := cmd.Run()
+
+		_, err := os.Stat("/sys/class/rtc/rtc0/wakealarm")
 		if err == nil {
+			// Pi 5: RTC-Alarm setzen und hart herunterfahren (für I2C-Power-Cycle)
+			cmd := exec.Command("sh", "-c", fmt.Sprintf("echo +%d > /sys/class/rtc/rtc0/wakealarm", config.GetIntValue(cfg.SECTION_SYSTEM, cfg.KEY_SYSTEM_RESTART_POFF_TIME, cfg.DEF_RESTART_POFF_TIME)))
+			err = cmd.Run()
+			if err == nil {
+				config.SetIntValue(cfg.SECTION_RUN, cfg.KEY_RUN_REBOOT,
+					config.GetIntValue(cfg.SECTION_RUN, cfg.KEY_RUN_REBOOT, 0)+1, "")
+				config.Save()
+				exec.Command("systemctl", "poweroff").Run()
+			}
+		} else {
+			// Pi Zero 2 W: Keine RTC vorhanden -> direkt normaler Reboot
 			config.SetIntValue(cfg.SECTION_RUN, cfg.KEY_RUN_REBOOT,
 				config.GetIntValue(cfg.SECTION_RUN, cfg.KEY_RUN_REBOOT, 0)+1, "")
 			config.Save()
-			exec.Command("systemctl", "poweroff").Run()
+			err = exec.Command("systemctl", "reboot").Run()
 		}
 	}()
 }
@@ -437,7 +451,7 @@ var reWifiSignal = regexp.MustCompile(`signal:\s*(-?\d+)\s*dBm`)
 // strength, rx, tx
 // dbm, kByte, kByte
 func GetWifiInfo(iface string) (int, uint64, uint64, error) {
-	out, err := exec.Command("iw", "dev", iface, "link").Output()
+	out, err := exec.Command("/usr/sbin/iw", "dev", iface, "link").Output()
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -478,4 +492,126 @@ func GetWifiInfo(iface string) (int, uint64, uint64, error) {
 	}
 
 	return signal, rx, tx, nil
+}
+
+// CountedPort umschließt einen serial.Port und zählt automatisch alle RX- und TX-Bytes.
+type CountedPort struct {
+	serial.Port
+	rxBytes      atomic.Uint64
+	txBytes      atomic.Uint64
+	mode         serial.Mode
+	bitsPerFrame float64
+
+	mu       sync.Mutex
+	lastRx   uint64
+	lastTx   uint64
+	lastTime time.Time
+	hasInit  bool
+}
+
+func NewCountedPort(port serial.Port, mode serial.Mode) *CountedPort {
+	p := CountedPort{
+		Port: port,
+		mode: mode,
+	}
+	p.bitsPerFrame = p.getBitsPerFrame()
+	return &p
+}
+
+// Read leitet an serial.Port.Read weiter und zählt empfangene Bytes.
+func (p *CountedPort) Read(b []byte) (int, error) {
+	n, err := p.Port.Read(b)
+	if n > 0 {
+		p.rxBytes.Add(uint64(n))
+	}
+	return n, err
+}
+
+// Write leitet an serial.Port.Write weiter und zählt gesendete Bytes.
+func (p *CountedPort) Write(b []byte) (int, error) {
+	n, err := p.Port.Write(b)
+	if n > 0 {
+		p.txBytes.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (p *CountedPort) SetMode(mode *serial.Mode) error {
+	err := p.Port.SetMode(mode)
+	if err != nil {
+		return err
+	}
+	if mode != nil {
+		p.mu.Lock()
+		p.mode = *mode
+		p.bitsPerFrame = p.getBitsPerFrame()
+		p.mu.Unlock()
+	}
+	return nil
+}
+
+func (p *CountedPort) getBitsPerFrame() float64 {
+	// always 1 Startbit
+	bits := 1.0
+
+	// Datenbits (falls 0/nicht gesetzt, nutzt go.bug.st/serial standardmäßig 8)
+	if p.mode.DataBits == 0 {
+		bits += 8.0
+	} else {
+		bits += float64(p.mode.DataBits)
+	}
+
+	// Paritätsbit (alles außer NoParity fügt 1 Bit hinzu)
+	if p.mode.Parity != serial.NoParity {
+		bits += 1.0
+	}
+
+	// Stoppbits (Standard bei 0/nicht gesetzt ist 1 Stoppbit)
+	switch p.mode.StopBits {
+	case serial.OneStopBit:
+		bits += 1.0
+	case serial.OnePointFiveStopBits:
+		bits += 1.5
+	case serial.TwoStopBits:
+		bits += 2.0
+	default:
+		bits += 1.0
+	}
+
+	return bits
+}
+
+// GetBaudRates calculates RX- and TX-Baudrate
+func (p *CountedPort) GetBaudRates() (rxBaud uint64, txBaud uint64, configBaud uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	rx := p.rxBytes.Load()
+	tx := p.txBytes.Load()
+	now := time.Now()
+
+	if !p.hasInit {
+		p.lastRx = rx
+		p.lastTx = tx
+		p.lastTime = now
+		p.hasInit = true
+		return 0, 0, uint32(p.mode.BaudRate)
+	}
+
+	elapsed := now.Sub(p.lastTime).Seconds()
+	if elapsed <= 0 {
+		return 0, 0, uint32(p.mode.BaudRate)
+	}
+
+	rxDiff := rx - p.lastRx
+	txDiff := tx - p.lastTx
+
+	p.lastRx = rx
+	p.lastTx = tx
+	p.lastTime = now
+
+	rxBaud = uint64(math.Round((float64(rxDiff) / elapsed) * p.bitsPerFrame))
+	txBaud = uint64(math.Round((float64(txDiff) / elapsed) * p.bitsPerFrame))
+
+	return rxBaud, txBaud, uint32(p.mode.BaudRate)
 }
