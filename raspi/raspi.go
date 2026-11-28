@@ -41,7 +41,7 @@ import (
 	"syscall"
 	"time"
 
-	"gpsmonitord/cfg"
+	"weatherd/cfg"
 
 	"go.bug.st/serial"
 )
