@@ -196,24 +196,19 @@ Weather station
 			<div class="break">&nbsp;</div>
 			
 			<fieldset id="date_group" name="date_group" class="box fieldset_box"><legend class="legend">Date</legend>
-			<div class="inputblock dateblock">
-				<div>
-					<label class="label" for="startdate">Start</label>
-					<input class="date" type="datetime-local" id="startdate" name="startdate">
+				<div class="inputblock inputblock_last">
+					<input class="inputcheck" type="checkbox" id="actualdate" name="actualdate" checked onclick="onClickActualData()">
+					<label for="actualdate" class="label">Actual data</label>
 				</div>
-				<div>
-					<label class="label" for="enddate">End</label>
-					<input class="date" type="datetime-local" id="enddate" name="enddate">
+				<br/>&nbsp;<br/>
+				<div class="inputblock">
+					<span class="label">Start date</span><br/>
+					<input class="date" type="date" id="startdate" name="startdate" onchange="onStartDate()">
 				</div>
-				<span class="gps_format_checkbox-item">
-					<select class="gps_sat_used">
-						<option value="1">All</option>
-						<option value="2">Used</option>
-						<option value="0">Not used</option>
-					</select>
-				</span>
-				<button class="svg_save" type="button" onclick="doExport()">Export...</button>
-			</div>
+				<div class="inputblock inputblock_last">
+					<span class="label">End date</span><br/>
+					<input class="date" type="date" id="enddate" name="enddate" onchange="onEndDate()">
+				</div>
 			</fieldset>
                
 			<div class="break">&nbsp;</div>
