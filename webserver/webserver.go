@@ -392,6 +392,108 @@ func (ws *WebServer) fwUpdate(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+/*
+
+// 1. WICHTIG: Direkt beim Start von main() aufrufen, um Reste vom letzten Update zu löschen!
+func cleanupOldBinary() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	// Eventuelle Symlinks auflösen
+	if realPath, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = realPath
+	}
+	oldPath := exePath + "_old"
+	// Zu diesem Zeitpunkt ist der alte Prozess tot -> Löschen klappt unter Windows!
+	_ = os.Remove(oldPath)
+}
+
+func (ws *WebServer) fwUpdate(w http.ResponseWriter, r *http.Request) {
+	file, header, err := r.FormFile("firmwarefile")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	// Plattformübergreifender Ersatz für /proc/self/exe
+	exePath, err := os.Executable()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if realPath, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = realPath
+	}
+
+	// Temporäre Datei im SELBEN Verzeichnis (gleiches Laufwerk C:\ etc.) anlegen
+	tmpPath := exePath + ".tmp"
+	dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer os.Remove(tmpPath)
+
+	n, err := io.Copy(dst, file)
+	if err != nil {
+		dst.Close()
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if n != header.Size {
+		dst.Close()
+		http.Error(w, "size mismatch", http.StatusInternalServerError)
+		return
+	}
+
+	// Unter Windows extrem wichtig: Datei-Handle schließen, BEVOR os.Rename aufgerufen wird!
+	if err := dst.Sync(); err != nil {
+		dst.Close()
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := dst.Close(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	oldPath := exePath + "_old"
+
+	// Versuchen, eine evtl. vorhandene alte Datei zu löschen.
+	// Falls noch gesperrt, weichen wir auf einen Zeitstempel-Namen aus!
+	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+		oldPath = fmt.Sprintf("%s_%d.old", exePath, time.Now().Unix())
+	}
+
+	// 2. Laufende .exe umbenennen (das erlaubt Windows!)
+	if err := os.Rename(exePath, oldPath); err != nil {
+		http.Error(w, "rename current exe failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 3. Neue .exe an den Originalplatz verschieben
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		// Rollback, falls das Verschieben der neuen Datei scheitert
+		_ = os.Rename(oldPath, exePath)
+		http.Error(w, "rename new exe failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Firmware update successful"))
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		// Hier deinen Windows-Neustart aufrufen
+	}()
+}
+*/
+
 func (ws *WebServer) restart(w http.ResponseWriter, r *http.Request) {
 	raspi.Restart(ws.cfg)
 	w.WriteHeader(http.StatusOK)

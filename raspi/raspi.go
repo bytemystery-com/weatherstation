@@ -40,7 +40,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
 	"weatherd/cfg"
 
 	"go.bug.st/serial"
@@ -55,8 +54,13 @@ func GetCPUFrequency() (uint64, error) {
 		return 0, err
 	}
 
-	var hz uint64
-	_, err = fmt.Sscanf(string(out), "frequency(0)=%d", &hz)
+	// Teilt "frequency(48)=600000000\n" in ["frequency(48)", "600000000\n"]
+	parts := strings.Split(strings.TrimSpace(string(out)), "=")
+	if len(parts) != 2 {
+		return 0, fmt.Errorf("unknown format: %q", string(out))
+	}
+
+	hz, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil {
 		return 0, err
 	}
